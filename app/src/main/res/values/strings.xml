@@ -1,0 +1,11 @@
+<resources>
+    <string name="app_name">Juwayote</string>
+    <string name="karibu_rdc">Karibu • RDC</string>
+    <string name="nav_expenses">Sorties</string>
+    <string name="nav_history">Historique</string>
+    <string name="nav_reports">Rapports</string>
+    <string name="nav_settings">Paramètres</string>
+    <string name="nav_about">À propos</string>
+    <string name="error_invalid_pin">Le code PIN doit contenir exactement 4 caractères.</string>
+    <string name="error_wrong_pin">Code PIN incorrect.</string>
+</resources>

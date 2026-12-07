@@ -1,0 +1,95 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidBackupMetadata(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.signature is string && data.signature.size() >= 1 && data.signature.size() <= 128 &&
+             data.usdToCdfRate is number && data.usdToCdfRate > 0 &&
+             data.entityCount is int && data.entityCount >= 0 && data.entityCount <= 500 &&
+             data.productCount is int && data.productCount >= 0 && data.productCount <= 500 &&
+             data.expenseCount is int && data.expenseCount >= 0 &&
+             data.totalCdf is number && data.totalCdf >= 0 &&
+             data.totalUsd is number && data.totalUsd >= 0 &&
+             data.entities is list && data.entities.size() <= 500 &&
+             (data.entities.size() == 0 || data.entities[0] is map) &&
+             data.products is list && data.products.size() <= 500 &&
+             (data.products.size() == 0 || data.products[0] is map) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidCloudExpense(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.localId is int && data.localId >= 0 &&
+             data.amount is number && data.amount > 0 &&
+             data.currency is string && data.currency in ['CDF', 'USD'] &&
+             data.entityId is int && data.entityId >= 0 &&
+             data.productId is int && data.productId >= 0 &&
+             data.timestamp is int && data.timestamp > 0 &&
+             (!('note' in data) || (data.note is string && data.note.size() <= 500)) &&
+             data.backupSignature is string && data.backupSignature.size() >= 1 && data.backupSignature.size() <= 128 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId}/backups/{backupId} {
+      allow get: if isOwner(userId) && isValidId(backupId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(backupId) &&
+                       incoming().keys().hasAll(['userId', 'signature', 'usdToCdfRate', 'entityCount', 'productCount', 'expenseCount', 'totalCdf', 'totalUsd', 'entities', 'products', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'signature', 'usdToCdfRate', 'entityCount', 'productCount', 'expenseCount', 'totalCdf', 'totalUsd', 'entities', 'products', 'createdAt', 'updatedAt']) &&
+                       isValidBackupMetadata(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(backupId) &&
+                       isValidBackupMetadata(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['signature', 'usdToCdfRate', 'entityCount', 'productCount', 'expenseCount', 'totalCdf', 'totalUsd', 'entities', 'products', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(backupId);
+    }
+
+    match /users/{userId}/expenses/{expenseId} {
+      allow get: if isOwner(userId) && isValidId(expenseId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(expenseId) &&
+                       incoming().keys().hasAll(['userId', 'localId', 'amount', 'currency', 'entityId', 'productId', 'timestamp', 'backupSignature', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'localId', 'amount', 'currency', 'entityId', 'productId', 'timestamp', 'note', 'backupSignature', 'createdAt', 'updatedAt']) &&
+                       isValidCloudExpense(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(expenseId) &&
+                       isValidCloudExpense(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['localId', 'amount', 'currency', 'entityId', 'productId', 'timestamp', 'note', 'backupSignature', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(expenseId);
+    }
+  }
+}

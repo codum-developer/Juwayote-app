@@ -1,0 +1,6 @@
+{
+  "name": "Juwayote",
+  "description": "Registre personnel hors ligne de suivi des dépenses en FC (CDF) et USD avec sécurité PIN, rapports PDF et sauvegarde Cloud.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,151 @@
+{
+  "entities": {
+    "BackupMetadata": {
+      "title": "BackupMetadata",
+      "description": "Cloud backup metadata including entities, products, exchange rate, and deterministic content signature for Juwayote.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this backup."
+        },
+        "signature": {
+          "type": "string",
+          "description": "SHA-256 deterministic signature of the local dataset."
+        },
+        "usdToCdfRate": {
+          "type": "number",
+          "description": "Reference USD to CDF exchange rate."
+        },
+        "entityCount": {
+          "type": "integer",
+          "description": "Number of entities in the backup."
+        },
+        "productCount": {
+          "type": "integer",
+          "description": "Number of products/reasons in the backup."
+        },
+        "expenseCount": {
+          "type": "integer",
+          "description": "Number of expenses in the backup."
+        },
+        "totalCdf": {
+          "type": "number",
+          "description": "Total expenses in CDF."
+        },
+        "totalUsd": {
+          "type": "number",
+          "description": "Total expenses in USD."
+        },
+        "entities": {
+          "type": "array",
+          "description": "List of entity maps {id, name, createdAt}."
+        },
+        "products": {
+          "type": "array",
+          "description": "List of product maps {id, name, createdAt}."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "signature",
+        "usdToCdfRate",
+        "entityCount",
+        "productCount",
+        "expenseCount",
+        "totalCdf",
+        "totalUsd",
+        "entities",
+        "products",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CloudExpense": {
+      "title": "CloudExpense",
+      "description": "Individual backed-up expense document belonging to a user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID owning this expense."
+        },
+        "localId": {
+          "type": "integer",
+          "description": "Original Room local ID."
+        },
+        "amount": {
+          "type": "number",
+          "description": "Positive expense amount."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["CDF", "USD"],
+          "description": "Expense currency code."
+        },
+        "entityId": {
+          "type": "integer",
+          "description": "Entity ID in BackupMetadata.entities."
+        },
+        "productId": {
+          "type": "integer",
+          "description": "Product ID in BackupMetadata.products."
+        },
+        "timestamp": {
+          "type": "integer",
+          "description": "Epoch milliseconds of the expense."
+        },
+        "note": {
+          "type": "string",
+          "description": "Optional expense note."
+        },
+        "backupSignature": {
+          "type": "string",
+          "description": "Signature of the backup batch."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "localId",
+        "amount",
+        "currency",
+        "entityId",
+        "productId",
+        "timestamp",
+        "backupSignature",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/backups/{backupId}": {
+      "schema": { "$ref": "#/entities/BackupMetadata" },
+      "description": "User-scoped Cloud backup metadata and catalog snapshot."
+    },
+    "/users/{userId}/expenses/{expenseId}": {
+      "schema": { "$ref": "#/entities/CloudExpense" },
+      "description": "User-scoped backed-up expense records."
+    }
+  }
+}
