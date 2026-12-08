@@ -19,6 +19,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
@@ -61,7 +62,16 @@ class FirebaseSyncManager(
 
     private val dbOrNull: FirebaseFirestore?
         get() = runCatching {
-            FirebaseFirestore.getInstance(appContext.getString(R.string.firestore_database_id))
+            val activeProjectId = runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull()
+            val configuredDbId = appContext.getString(R.string.firestore_database_id).trim()
+            val isAiStudioProvisionedProject = activeProjectId == "gen-lang-client-0667058560"
+            if (configuredDbId.isBlank() || configuredDbId == "(default)" ||
+                (!isAiStudioProvisionedProject && configuredDbId.startsWith("ai-studio-android-"))
+            ) {
+                FirebaseFirestore.getInstance()
+            } else {
+                FirebaseFirestore.getInstance(configuredDbId)
+            }
         }.getOrNull()
 
     fun observeAccountState(): Flow<FirebaseAccountInfo?> = callbackFlow {
