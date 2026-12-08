@@ -81,6 +81,12 @@ class MainActivity : ComponentActivity() {
                     viewModel.attemptSilentGoogleSignIn(context)
                 }
 
+                LaunchedEffect(state.isReady, state.settings.isSetupComplete) {
+                    if (state.isReady && state.settings.isSetupComplete) {
+                        viewModel.logInitialScreenView()
+                    }
+                }
+
                 // Verrouillage automatique du PIN lorsque l'app passe en arrière-plan ou après inactivité
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
@@ -119,6 +125,7 @@ class MainActivity : ComponentActivity() {
                             context.contentResolver.openOutputStream(uri)?.use { out ->
                                 out.write(json.toByteArray(Charsets.UTF_8))
                             }
+                            viewModel.logJsonExported("export_saf")
                             snackbarHostState.showSnackbar("Sauvegarde JSON exportée avec succès.")
                         }
                     }
@@ -246,6 +253,7 @@ class MainActivity : ComponentActivity() {
                                                     putExtra(Intent.EXTRA_SUBJECT, "Sauvegarde JSON Juwayote")
                                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                 }
+                                                viewModel.logJsonExported("share_fallback")
                                                 context.startActivity(
                                                     Intent.createChooser(shareIntent, "Partager la sauvegarde JSON")
                                                 )
@@ -263,10 +271,7 @@ class MainActivity : ComponentActivity() {
                                         onConfirmJsonRestore = viewModel::confirmLocalJsonRestore,
                                         onDismissJsonRestore = viewModel::dismissLocalJsonRestore
                                     )
-                                    AppDestination.ABOUT -> AboutScreen(
-                                        authorNotes = state.settings.authorNotes,
-                                        onSaveAuthorNotes = viewModel::updateAuthorNotes
-                                    )
+                                    AppDestination.ABOUT -> AboutScreen()
                                 }
                             }
                         }

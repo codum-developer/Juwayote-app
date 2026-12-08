@@ -11,6 +11,7 @@ import com.example.data.backup.BackupSummary
 import com.example.data.backup.FirebaseAccountInfo
 import com.example.data.backup.FirebaseSyncManager
 import com.example.data.backup.JsonBackupManager
+import com.example.data.backup.JuwayoteAnalytics
 import com.example.data.backup.RestoreMode
 import com.example.data.local.CurrencyCode
 import com.example.data.local.ExpenseWithDetails
@@ -99,6 +100,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
     private val jsonBackupManager = JsonBackupManager()
     private val firebaseSync = FirebaseSyncManager(application)
     private val pdfGenerator = MonthlyPdfGenerator(application)
+    private val analytics = JuwayoteAnalytics(application)
 
     private val _uiState = MutableStateFlow(JuwayoteUiState())
     val uiState: StateFlow<JuwayoteUiState> = _uiState.asStateFlow()
@@ -145,6 +147,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             _uiState.update { it.copy(isCloudBusy = false) }
             res.onSuccess { info ->
                 _uiState.update { it.copy(firebaseAccount = info) }
+                analytics.logCloudBackupAction("google_sign_in")
                 setMessage("Compte Google associé à Firebase (Juwayote) : ${info.email}")
             }.onFailure { err ->
                 if (err is GetCredentialCancellationException) {
@@ -165,9 +168,14 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun logInitialScreenView() {
+        analytics.logScreenView(_uiState.value.currentTab.name)
+    }
+
     fun selectTab(tab: AppDestination) {
         pinManager.recordActivityTimestamp()
         _uiState.update { it.copy(currentTab = tab) }
+        analytics.logScreenView(tab.name)
         if (tab == AppDestination.REPORTS) refreshReport()
     }
 
@@ -181,6 +189,8 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
         val ok = verifyPin(pin)
         if (ok) {
             _uiState.update { it.copy(isHistoryUnlocked = true, currentTab = AppDestination.HISTORY) }
+            analytics.logScreenView(AppDestination.HISTORY.name)
+            analytics.logPinAction("unlock_history")
         }
         return ok
     }
@@ -216,6 +226,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
                 morning7amEnabled = true
             )
             _uiState.update { it.copy(isPinConfigured = true) }
+            analytics.logOnboardingCompleted(currency.name)
             setMessage("Karibu sur Juwayote ! Configuration terminée.")
         }
     }
@@ -231,6 +242,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
         markUserActivity()
         viewModelScope.launch {
             repository.addExpense(amount, currency, entityId, productId, timestamp, note)
+            analytics.logExpenseRecorded(currency.name)
             setMessage("Sortie enregistrée hors ligne (Asante !).")
         }
     }
@@ -315,6 +327,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             } else {
                 pdfGenerator.sharePdf(file)
             }
+            analytics.logPdfExported(if (printDirectly) "print" else "share")
         }
     }
 
@@ -330,6 +343,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
 
     fun changePin(oldPin: String, newPin: String): Boolean {
         val ok = pinManager.changePin(oldPin, newPin)
+        if (ok) analytics.logPinAction("change")
         setMessage(
             if (ok) "Code PIN mis à jour."
             else "Ancien PIN incorrect ou nouveau PIN invalide (4 caractères requis)."
@@ -339,19 +353,12 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
 
     fun resetPinControlled(newPin: String): Boolean {
         val ok = pinManager.resetPinControlled(newPin)
+        if (ok) analytics.logPinAction("controlled_reset")
         setMessage(
             if (ok) "Code PIN réinitialisé de manière encadrée."
             else "Le nouveau code PIN doit contenir exactement 4 caractères."
         )
         return ok
-    }
-
-    fun updateAuthorNotes(notes: String) {
-        markUserActivity()
-        viewModelScope.launch {
-            settingsStore.updateAuthorNotes(notes)
-            setMessage("Notes de l'auteur sauvegardées.")
-        }
     }
 
     suspend fun buildBackupJsonString(): String {
@@ -365,10 +372,15 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             .onFailure { setMessage("Fichier JSON invalide : ${it.localizedMessage}") }
     }
 
+    fun logJsonExported(action: String) {
+        analytics.logJsonBackupAction(action)
+    }
+
     fun confirmLocalJsonRestore(mode: RestoreMode) {
         val summary = _uiState.value.pendingJsonRestore ?: return
         viewModelScope.launch {
             repository.restoreFromBackup(summary, mode)
+            analytics.logJsonBackupAction("restore", mode.name)
             _uiState.update { it.copy(pendingJsonRestore = null) }
             setMessage(
                 "Restauration JSON (${if (mode == RestoreMode.MERGE) "Fusion" else "Remplacement"}) réussie."
@@ -387,6 +399,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             val result = firebaseSync.uploadBackup(payload)
             _uiState.update { it.copy(isCloudBusy = false) }
             result.onSuccess {
+                analytics.logCloudBackupAction("upload")
                 setMessage("Sauvegarde envoyée sur Firebase (Juwayote).")
             }.onFailure { err ->
                 setMessage("Échec de la sauvegarde Cloud : ${err.localizedMessage ?: "erreur réseau"}")
@@ -438,6 +451,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
         val summary = _uiState.value.pendingCloudRestore ?: return
         viewModelScope.launch {
             repository.restoreFromBackup(summary, mode)
+            analytics.logCloudBackupAction("restore", mode.name)
             _uiState.update {
                 it.copy(
                     pendingCloudRestore = null,

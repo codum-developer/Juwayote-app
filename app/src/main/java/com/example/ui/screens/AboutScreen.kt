@@ -17,24 +17,16 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -42,14 +34,15 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.ui.theme.JuwayotePalette
 
-@Composable
-fun AboutScreen(
-    authorNotes: String,
-    onSaveAuthorNotes: (String) -> Unit
-) {
-    var notesDraft by remember(authorNotes) { mutableStateOf(authorNotes) }
-    var editingNotes by remember { mutableStateOf(false) }
+/**
+ * Note du développeur gérée exclusivement dans le code source.
+ * Pour modifier cette note lors d'une future mise à jour, éditez cette constante ici.
+ */
+private const val DEVELOPER_NOTE =
+    "Merci d'utiliser Juwayote au quotidien. Chaque mise à jour vise à garder tes comptes clairs, sécurisés et 100 % accessibles hors ligne."
 
+@Composable
+fun AboutScreen() {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -157,33 +150,16 @@ fun AboutScreen(
                     )
 
                     HorizontalDivider()
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("Notes personnelles de l'auteur", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.SemiBold)
-                        TextButton(
-                            onClick = { editingNotes = !editingNotes },
-                            modifier = Modifier.testTag("about_edit_notes_button")
-                        ) {
-                            Text(if (editingNotes) "Fermer" else "Éditer")
-                        }
-                    }
-                    if (editingNotes) {
-                        OutlinedTextField(
-                            value = notesDraft,
-                            onValueChange = { notesDraft = it },
-                            label = { Text("Tes notes personnelles") },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Button(onClick = {
-                            onSaveAuthorNotes(notesDraft)
-                            editingNotes = false
-                        }) { Text("Enregistrer les notes") }
-                    } else if (authorNotes.isNotBlank()) {
-                        Text(authorNotes, color = MaterialTheme.colorScheme.onSurface, fontSize = 13.sp)
-                    }
+                    Text(
+                        "Note du développeur",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        DEVELOPER_NOTE,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 13.sp
+                    )
                 }
             }
 

@@ -20,8 +20,7 @@ data class UserSettings(
     val defaultCurrency: CurrencyCode = CurrencyCode.CDF,
     val usdToCdfRate: Double = 2850.0,
     val dailyReportReminderEnabled: Boolean = true,
-    val morning7amTopSpenderEnabled: Boolean = true,
-    val authorNotes: String = ""
+    val morning7amTopSpenderEnabled: Boolean = true
 )
 
 class SettingsDataStore(private val context: Context) {
@@ -31,7 +30,6 @@ class SettingsDataStore(private val context: Context) {
         val USD_TO_CDF_RATE = doublePreferencesKey("usd_to_cdf_rate")
         val DAILY_REMINDER = booleanPreferencesKey("daily_reminder")
         val MORNING_7AM = booleanPreferencesKey("morning_7am")
-        val AUTHOR_NOTES = stringPreferencesKey("author_notes")
     }
 
     val settingsFlow: Flow<UserSettings> = context.applicationContext.dataStore.data.map { prefs ->
@@ -42,8 +40,7 @@ class SettingsDataStore(private val context: Context) {
             } ?: CurrencyCode.CDF,
             usdToCdfRate = prefs[Keys.USD_TO_CDF_RATE] ?: 2850.0,
             dailyReportReminderEnabled = prefs[Keys.DAILY_REMINDER] ?: true,
-            morning7amTopSpenderEnabled = prefs[Keys.MORNING_7AM] ?: true,
-            authorNotes = prefs[Keys.AUTHOR_NOTES] ?: ""
+            morning7amTopSpenderEnabled = prefs[Keys.MORNING_7AM] ?: true
         )
     }
 
@@ -66,12 +63,6 @@ class SettingsDataStore(private val context: Context) {
         context.applicationContext.dataStore.edit { prefs ->
             prefs[Keys.DAILY_REMINDER] = dailyReminder
             prefs[Keys.MORNING_7AM] = morning7am
-        }
-    }
-
-    suspend fun updateAuthorNotes(notes: String) {
-        context.applicationContext.dataStore.edit { prefs ->
-            prefs[Keys.AUTHOR_NOTES] = notes
         }
     }
 }
