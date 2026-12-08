@@ -23,6 +23,12 @@ android {
     versionCode = 1
     versionName = "1.0"
 
+    val gsFile = file("google-services.json")
+    val hasWebClientId = gsFile.exists() && gsFile.readText().contains(Regex("\"client_type\"\\s*:\\s*3"))
+    if (!hasWebClientId) {
+      resValue("string", "default_web_client_id", "")
+    }
+
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
 

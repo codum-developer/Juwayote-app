@@ -51,28 +51,37 @@ data class FirebaseAccountInfo(
  * Aucun mot de passe n'est jamais demandé, stocké ou affiché.
  */
 class FirebaseSyncManager(
-    private val db: FirebaseFirestore,
-    private val auth: FirebaseAuth = Firebase.auth,
+    context: Context,
     private val jsonBackupManager: JsonBackupManager = JsonBackupManager()
 ) {
-    constructor(context: Context) : this(
-        db = FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    private val appContext: Context = context.applicationContext
+
+    private val authOrNull: FirebaseAuth?
+        get() = runCatching { Firebase.auth }.getOrNull()
+
+    private val dbOrNull: FirebaseFirestore?
+        get() = runCatching {
+            FirebaseFirestore.getInstance(appContext.getString(R.string.firestore_database_id))
+        }.getOrNull()
 
     fun observeAccountState(): Flow<FirebaseAccountInfo?> = callbackFlow {
+        val currentAuth = authOrNull
+        if (currentAuth == null) {
+            trySend(null)
+            awaitClose { }
+            return@callbackFlow
+        }
         val listener = FirebaseAuth.AuthStateListener { firebaseAuth ->
             trySend(firebaseAuth.currentUser?.toAccountInfo())
         }
-        auth.addAuthStateListener(listener)
-        awaitClose { auth.removeAuthStateListener(listener) }
+        currentAuth.addAuthStateListener(listener)
+        awaitClose { currentAuth.removeAuthStateListener(listener) }
     }
 
-    fun getCurrentAccount(): FirebaseAccountInfo? = auth.currentUser?.toAccountInfo()
+    fun getCurrentAccount(): FirebaseAccountInfo? = authOrNull?.currentUser?.toAccountInfo()
 
     private fun requireUserId(): String {
-        return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
+        return authOrNull?.currentUser?.uid?.takeIf { it.isNotBlank() }
             ?: throw IllegalStateException("Connecte d'abord un compte Google pour utiliser le Cloud.")
     }
 
@@ -85,14 +94,21 @@ class FirebaseSyncManager(
         scope: CoroutineScope,
         onComplete: (FirebaseAccountInfo?) -> Unit
     ) {
-        val current = auth.currentUser
+        val currentAuth = authOrNull ?: run {
+            onComplete(null)
+            return
+        }
+        val current = currentAuth.currentUser
         if (current != null) {
             onComplete(current.toAccountInfo())
             return
         }
         val clientId = try {
-            context.getString(R.string.default_web_client_id)
+            context.getString(R.string.default_web_client_id).trim()
         } catch (_: Exception) {
+            ""
+        }
+        if (clientId.isBlank()) {
             onComplete(null)
             return
         }
@@ -109,7 +125,7 @@ class FirebaseSyncManager(
                 val cred = credentialManager.getCredential(context, request).credential
                 if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                     val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                    val res = auth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
+                    val res = currentAuth.signInWithCredential(GoogleAuthProvider.getCredential(token, null)).await()
                     onComplete(res.user?.toAccountInfo())
                 } else {
                     onComplete(null)
@@ -127,10 +143,18 @@ class FirebaseSyncManager(
         activity: Activity,
         credentialManager: CredentialManager
     ): Result<FirebaseAccountInfo> {
+        val currentAuth = authOrNull ?: return Result.failure(
+            IllegalStateException("Configuration Firebase manquante (google-services.json).")
+        )
         val clientId = try {
-            activity.getString(R.string.default_web_client_id)
-        } catch (e: Exception) {
-            return Result.failure(IllegalStateException("Configuration Google Sign-In manquante (default_web_client_id)."))
+            activity.getString(R.string.default_web_client_id).trim()
+        } catch (_: Exception) {
+            ""
+        }
+        if (clientId.isBlank()) {
+            return Result.failure(
+                IllegalStateException("Configuration Google Sign-In manquante (google-services.json / default_web_client_id).")
+            )
         }
         val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
         val request = GetCredentialRequest.Builder()
@@ -141,7 +165,7 @@ class FirebaseSyncManager(
             val cred = credentialManager.getCredential(activity, request).credential
             if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                val authResult = auth.signInWithCredential(
+                val authResult = currentAuth.signInWithCredential(
                     GoogleAuthProvider.getCredential(token, null)
                 ).await()
                 val user = authResult.user
@@ -168,7 +192,7 @@ class FirebaseSyncManager(
             } catch (e: Exception) {
                 Log.w("Auth", "Failed to clear credential state: ${e.message}")
             } finally {
-                auth.signOut()
+                authOrNull?.signOut()
             }
         }
     }
@@ -178,8 +202,11 @@ class FirebaseSyncManager(
      * et /users/{uid}/expenses/exp_{id} en respectant strictement firestore.rules.
      */
     suspend fun uploadBackup(payload: JuwayoteBackupPayload): Result<Unit> {
-        var currentPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/backups/latest"
+        var currentPath = "users/${authOrNull?.currentUser?.uid ?: "unauthenticated"}/backups/latest"
         return try {
+            val db = dbOrNull ?: return Result.failure(
+                IllegalStateException("Configuration Firebase manquante (google-services.json).")
+            )
             val uid = requireUserId()
             val signature = jsonBackupManager.computeSignature(payload)
             val totalCdf = payload.expenses.filter { it.currency == CurrencyCode.CDF }.sumOf { it.amount }
@@ -286,8 +313,11 @@ class FirebaseSyncManager(
      * Télécharge la sauvegarde Cloud la plus récente de l'utilisateur authentifié.
      */
     suspend fun downloadLatestBackupSummary(): Result<BackupSummary?> {
-        var currentPath = "users/${auth.currentUser?.uid ?: "unauthenticated"}/backups/latest"
+        var currentPath = "users/${authOrNull?.currentUser?.uid ?: "unauthenticated"}/backups/latest"
         return try {
+            val db = dbOrNull ?: return Result.failure(
+                IllegalStateException("Configuration Firebase manquante (google-services.json).")
+            )
             val uid = requireUserId()
             val latestRef = db.collection("users").document(uid).collection("backups").document("latest")
             currentPath = latestRef.path
