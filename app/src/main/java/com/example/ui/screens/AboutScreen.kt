@@ -180,7 +180,7 @@ fun AboutScreen() {
                     fontSize = 12.sp
                 )
                 Text(
-                    "Last update: 2026 12 06",
+                    "Last update: 2026 12 08",
                     color = MaterialTheme.colorScheme.secondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold

@@ -1,17 +1,26 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PictureAsPdf
@@ -27,6 +36,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberDateRangePickerState
@@ -37,10 +47,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.local.RankingRow
 import com.example.ui.JuwayoteUiState
 import com.example.ui.components.DailyComparisonChart
 import com.example.ui.theme.JuwayotePalette
@@ -56,7 +70,11 @@ fun ReportsScreen(
     onSharePdf: () -> Unit,
     onPrintPdf: () -> Unit
 ) {
-    val nf = NumberFormat.getNumberInstance(Locale.FRANCE)
+    val nf = remember {
+        NumberFormat.getNumberInstance(Locale.FRANCE).apply {
+            maximumFractionDigits = 2
+        }
+    }
     var showDateRangePicker by remember { mutableStateOf(false) }
     val report = state.reportData
 
@@ -72,7 +90,7 @@ fun ReportsScreen(
                 .widthIn(max = 620.dp)
                 .verticalScroll(rememberScrollState())
                 .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Text(
                 "Rapports & Classements",
@@ -122,31 +140,52 @@ fun ReportsScreen(
             }
 
             if (report != null) {
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            "Totaux (${state.selectedPeriodLabel})",
-                            color = MaterialTheme.colorScheme.secondary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "Total Franc congolais : ${nf.format(report.totalCdf)} FC",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "Total Dollar américain : ${nf.format(report.totalUsd)} USD",
-                            color = MaterialTheme.colorScheme.onSurface,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            "Total consolidé (FC + USD converti) : ${nf.format(report.consolidatedTotalCdf)} FC",
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            fontSize = 12.5.sp
-                        )
-                    }
+                // 1. Cartes récapitulatives côte à côte de hauteur et largeur identiques
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(IntrinsicSize.Max),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    SummaryStatCard(
+                        label = "Dépenses en Franc congolais",
+                        valueText = "${nf.format(report.totalCdf)} FC",
+                        accentColor = JuwayotePalette.Secondary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .testTag("report_summary_cdf_card")
+                    )
+                    SummaryStatCard(
+                        label = "Dépenses en Dollar américain",
+                        valueText = "${nf.format(report.totalUsd)} USD",
+                        accentColor = JuwayotePalette.Primary,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .testTag("report_summary_usd_card")
+                    )
                 }
 
+                // 2. Classement par personne / entité
+                RankingSectionCard(
+                    title = "Classement par personne / entité",
+                    description = "Qui ou quel poste a cumulé le plus de dépenses sur la période choisie.",
+                    rows = report.entityRankings.sortedByDescending { it.consolidatedInCdf },
+                    nf = nf,
+                    containerTag = "report_entity_ranking_card"
+                )
+
+                // 3. Classement par motif
+                RankingSectionCard(
+                    title = "Classement par motif",
+                    description = "Les motifs (\"pourquoi\") qui représentent le plus de sorties d'argent.",
+                    rows = report.productRankings.sortedByDescending { it.consolidatedInCdf },
+                    nf = nf,
+                    containerTag = "report_product_ranking_card"
+                )
+
+                // Graphique comparatif journalier interactif avec Jour Record
                 DailyComparisonChart(
                     dailyTotals = report.dailyTotals,
                     recordDay = report.recordDay
@@ -175,40 +214,6 @@ fun ReportsScreen(
                         Text("Imprimer")
                     }
                 }
-
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Classement par entités", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
-                        if (report.entityRankings.isEmpty()) {
-                            Text("Aucune donnée sur cette période.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            report.entityRankings.forEachIndexed { idx, row ->
-                                Text(
-                                    "${idx + 1}. ${row.name} — ${nf.format(row.totalCdf)} FC + ${nf.format(row.totalUsd)} USD (≈ ${nf.format(row.consolidatedInCdf)} FC)",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Classement par produits / motifs", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
-                        if (report.productRankings.isEmpty()) {
-                            Text("Aucune donnée sur cette période.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        } else {
-                            report.productRankings.forEachIndexed { idx, row ->
-                                Text(
-                                    "${idx + 1}. ${row.name} (${row.count}x) — ${nf.format(row.totalCdf)} FC + ${nf.format(row.totalUsd)} USD",
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    fontSize = 13.sp
-                                )
-                            }
-                        }
-                    }
-                }
             }
         }
     }
@@ -232,6 +237,227 @@ fun ReportsScreen(
             }
         ) {
             DateRangePicker(state = rangeState)
+        }
+    }
+}
+
+@Composable
+private fun SummaryStatCard(
+    label: String,
+    valueText: String,
+    accentColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        modifier = modifier,
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, JuwayotePalette.Border.copy(alpha = 0.28f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.5.sp,
+                fontWeight = FontWeight.Medium,
+                lineHeight = 16.sp
+            )
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = valueText,
+                color = accentColor,
+                fontSize = 21.sp,
+                fontWeight = FontWeight.ExtraBold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun RankingSectionCard(
+    title: String,
+    description: String,
+    rows: List<RankingRow>,
+    nf: NumberFormat,
+    containerTag: String
+) {
+    val maxConsolidated = rows.maxOfOrNull { it.consolidatedInCdf }?.coerceAtLeast(1.0) ?: 1.0
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(containerTag),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        border = BorderStroke(1.dp, JuwayotePalette.Border.copy(alpha = 0.28f))
+    ) {
+        Column(
+            modifier = Modifier.padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Surface(
+                    shape = CircleShape,
+                    color = JuwayotePalette.Primary.copy(alpha = 0.25f),
+                    border = BorderStroke(1.dp, JuwayotePalette.Secondary.copy(alpha = 0.6f))
+                ) {
+                    Text(
+                        text = rows.size.toString(),
+                        color = MaterialTheme.colorScheme.secondary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.5.sp,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Text(
+                text = description,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 13.sp,
+                lineHeight = 18.sp
+            )
+
+            if (rows.isEmpty()) {
+                Text(
+                    text = "Aucune dépense enregistrée sur cette période.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 13.sp
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    rows.forEachIndexed { index, row ->
+                        val ratio = (row.consolidatedInCdf / maxConsolidated).toFloat().coerceIn(0.04f, 1f)
+                        RankingSubCard(
+                            rank = index + 1,
+                            row = row,
+                            progressRatio = ratio,
+                            nf = nf
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RankingSubCard(
+    rank: Int,
+    row: RankingRow,
+    progressRatio: Float,
+    nf: NumberFormat
+) {
+    val animatedProgress by animateFloatAsState(
+        targetValue = progressRatio,
+        animationSpec = tween(durationMillis = 360),
+        label = "rankingProgress"
+    )
+
+    val amountLabel = when {
+        row.totalCdf > 0.0 && row.totalUsd > 0.0 ->
+            "${nf.format(row.totalCdf)} FC + ${nf.format(row.totalUsd)} USD"
+        row.totalUsd > 0.0 ->
+            "${nf.format(row.totalUsd)} USD"
+        else ->
+            "${nf.format(row.totalCdf)} FC"
+    }
+
+    val barColor = when (rank) {
+        1 -> JuwayotePalette.AccentGold
+        2 -> JuwayotePalette.Secondary
+        else -> JuwayotePalette.Primary
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(JuwayotePalette.BgPageSolid.copy(alpha = 0.55f))
+            .border(1.dp, JuwayotePalette.Border.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
+            .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "#$rank",
+                color = if (rank == 1) JuwayotePalette.AccentGold else MaterialTheme.colorScheme.secondary,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp
+            )
+            Text(
+                text = row.name,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = amountLabel,
+                color = MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.5.sp
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(8.dp)
+                .clip(RoundedCornerShape(50))
+                .background(JuwayotePalette.Border.copy(alpha = 0.16f))
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth(animatedProgress)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(50))
+                    .background(barColor)
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "${row.count} opération${if (row.count > 1) "s" else ""}",
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontSize = 12.sp
+            )
+            if (row.totalCdf > 0.0 && row.totalUsd > 0.0) {
+                Text(
+                    text = "≈ ${nf.format(row.consolidatedInCdf)} FC",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 11.5.sp
+                )
+            }
         }
     }
 }
