@@ -2,8 +2,9 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- Connexion optionnelle uniquement pour la sauvegarde/restauration Cloud Firebase -->
+    <!-- Connexion optionnelle uniquement pour la sauvegarde/restauration Google Drive (appDataFolder) -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- Notifications locales planifiées (Android 13+) -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 

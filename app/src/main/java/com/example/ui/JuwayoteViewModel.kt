@@ -1,15 +1,19 @@
 package com.example.ui
 
-import android.app.Activity
 import android.app.Application
 import android.content.Context
-import androidx.credentials.CredentialManager
-import androidx.credentials.exceptions.GetCredentialCancellationException
+import android.content.Intent
+import android.content.IntentSender
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.backup.AuthFlowResult
 import com.example.data.backup.BackupSummary
-import com.example.data.backup.FirebaseAccountInfo
-import com.example.data.backup.FirebaseSyncManager
+import com.example.data.backup.DriveAuthAccount
+import com.example.data.backup.DriveDownloadResult
+import com.example.data.backup.DriveUploadResult
+import com.example.data.backup.GoogleDriveAuthManager
+import com.example.data.backup.GoogleDriveBackupManager
 import com.example.data.backup.JsonBackupManager
 import com.example.data.backup.JuwayoteAnalytics
 import com.example.data.backup.RestoreMode
@@ -25,6 +29,8 @@ import com.example.data.repository.JuwayoteRepository
 import com.example.data.repository.PeriodReportData
 import com.example.pdf.MonthlyPdfGenerator
 import com.example.workers.NotificationScheduler
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,6 +57,12 @@ data class PendingDeleteTarget(
     val linkedExpensesCount: Int = 0
 )
 
+data class PendingDriveBackupPreview(
+    val fileId: String,
+    val modifiedTimeIso: String,
+    val summary: BackupSummary
+)
+
 data class JuwayoteUiState(
     val isReady: Boolean = false,
     val settings: UserSettings = UserSettings(),
@@ -64,13 +76,16 @@ data class JuwayoteUiState(
     val selectedPeriodStart: Long = defaultMonthStart(),
     val selectedPeriodEnd: Long = defaultMonthEnd(),
     val selectedPeriodLabel: String = "Mois en cours",
-    val firebaseAccount: FirebaseAccountInfo? = null,
+    val driveAccount: DriveAuthAccount? = null,
+    val driveNeedsReauth: Boolean = false,
+    val driveStatusLabel: String = "Sauvegarde locale uniquement",
     val isCloudBusy: Boolean = false,
     val statusMessage: String? = null,
     val pendingJsonRestore: BackupSummary? = null,
-    val pendingCloudRestore: BackupSummary? = null,
-    val cloudRestoreBlockedAlreadySynced: Boolean = false,
-    val cloudRestoreNeedsOverwriteConfirm: Boolean = false
+    val pendingDriveRestore: PendingDriveBackupPreview? = null,
+    val driveRestoreBlockedAlreadySynced: Boolean = false,
+    val driveRestoreNeedsOverwriteConfirm: Boolean = false,
+    val pendingDriveConflict: PendingDriveBackupPreview? = null
 ) {
     companion object {
         fun defaultMonthStart(): Long = Calendar.getInstance().apply {
@@ -98,30 +113,61 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
     private val pinManager = SecurityPinManager(application)
     private val settingsStore = SettingsDataStore(application)
     private val jsonBackupManager = JsonBackupManager()
-    private val firebaseSync = FirebaseSyncManager(application)
+    private val driveAuthManager = GoogleDriveAuthManager(application)
+    private val driveBackupManager = GoogleDriveBackupManager(application, driveAuthManager, jsonBackupManager)
     private val pdfGenerator = MonthlyPdfGenerator(application)
     private val analytics = JuwayoteAnalytics(application)
 
     private val _uiState = MutableStateFlow(JuwayoteUiState())
     val uiState: StateFlow<JuwayoteUiState> = _uiState.asStateFlow()
 
+    private var autoBackupDebounceJob: Job? = null
+    private var hasPendingAutoBackup: Boolean = false
+
+    companion object {
+        private const val AUTO_BACKUP_DEBOUNCE_MS = 12_000L
+    }
+
     init {
+        viewModelScope.launch {
+            settingsStore.getOrCreateDeviceId()
+        }
         viewModelScope.launch {
             combine(
                 settingsStore.settingsFlow,
                 repository.observeEntities(),
                 repository.observeProducts(),
-                repository.observeAllExpenses(),
-                firebaseSync.observeAccountState()
-            ) { settings, entities, products, expenses, account ->
-                _uiState.value.copy(
+                repository.observeAllExpenses()
+            ) { settings, entities, products, expenses ->
+                val account = if (!settings.driveEmail.isNullOrBlank()) {
+                    DriveAuthAccount(
+                        sub = settings.driveSub ?: settings.driveEmail,
+                        email = settings.driveEmail,
+                        displayName = settings.driveName ?: settings.driveEmail.substringBefore("@"),
+                        photoUrl = settings.drivePhotoUrl
+                    )
+                } else {
+                    null
+                }
+                val current = _uiState.value
+                val derivedStatus = when {
+                    account == null -> "Sauvegarde locale uniquement"
+                    current.driveNeedsReauth -> "Reconnexion Google requise (données locales intactes)"
+                    current.pendingDriveConflict != null -> "Conflit multi-appareils détecté"
+                    current.driveStatusLabel == "Sauvegarde locale uniquement" ->
+                        if (settings.lastDriveBackupAt > 0L) "Synchronisé avec Google Drive"
+                        else "Connecté à Google Drive (appDataFolder)"
+                    else -> current.driveStatusLabel
+                }
+                current.copy(
                     isReady = true,
                     settings = settings,
                     isPinConfigured = pinManager.isPinConfigured(),
                     entities = entities,
                     products = products,
                     expenses = expenses,
-                    firebaseAccount = account
+                    driveAccount = account,
+                    driveStatusLabel = derivedStatus
                 )
             }.collect { updated ->
                 _uiState.value = updated
@@ -130,41 +176,448 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun attemptSilentGoogleSignIn(context: Context) {
-        val cm = CredentialManager.create(context)
-        firebaseSync.attemptAutoSignIn(context, cm, viewModelScope) { account ->
-            if (account != null) {
-                _uiState.update { it.copy(firebaseAccount = account) }
+    /**
+     * Au démarrage, vérifie silencieusement que le jeton OAuth du compte mémorisé
+     * est toujours valide, sans ouvrir de fenêtre pop-up intempestive.
+     */
+    fun checkDriveSessionOnStartup() {
+        viewModelScope.launch {
+            val email = _uiState.value.settings.driveEmail ?: return@launch
+            when (val res = driveAuthManager.getValidAccessToken(email)) {
+                is AuthFlowResult.Authorized -> {
+                    _uiState.update {
+                        it.copy(
+                            driveNeedsReauth = false,
+                            driveStatusLabel = if (it.settings.lastDriveBackupAt > 0L) {
+                                "Synchronisé avec Google Drive"
+                            } else {
+                                "Connecté à Google Drive (appDataFolder)"
+                            }
+                        )
+                    }
+                }
+                is AuthFlowResult.ResolutionRequired -> {
+                    _uiState.update {
+                        it.copy(
+                            driveNeedsReauth = true,
+                            driveStatusLabel = "Session Google expirée — appuie sur « Se reconnecter »"
+                        )
+                    }
+                }
+                is AuthFlowResult.Error -> {
+                    if (res.isNeedsReauth) {
+                        _uiState.update {
+                            it.copy(
+                                driveNeedsReauth = true,
+                                driveStatusLabel = "Reconnexion Google requise"
+                            )
+                        }
+                    }
+                }
+                AuthFlowResult.Cancelled -> Unit
             }
         }
     }
 
-    fun signInWithGoogle(activity: Activity) {
-        val cm = CredentialManager.create(activity)
+    fun startGoogleDriveSignIn(onResolutionRequired: (IntentSender) -> Unit) {
         viewModelScope.launch {
             _uiState.update { it.copy(isCloudBusy = true) }
-            val res = firebaseSync.signInInteractive(activity, cm)
-            _uiState.update { it.copy(isCloudBusy = false) }
-            res.onSuccess { info ->
-                _uiState.update { it.copy(firebaseAccount = info) }
-                analytics.logCloudBackupAction("google_sign_in")
-                setMessage("Compte Google associé à Firebase (Juwayote) : ${info.email}")
-            }.onFailure { err ->
-                if (err is GetCredentialCancellationException) {
-                    setMessage("Connexion Google annulée. Réessaie quand tu veux.")
+            val knownEmail = if (_uiState.value.driveNeedsReauth) {
+                _uiState.value.settings.driveEmail
+            } else {
+                null
+            }
+            val result = driveAuthManager.beginInteractiveSignIn(knownEmail = knownEmail)
+            handleAuthFlowResult(result, onResolutionRequired)
+        }
+    }
+
+    fun handleGoogleAuthActivityResult(resultCode: Int, data: Intent?) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCloudBusy = true) }
+            val result = driveAuthManager.handleInteractiveResult(resultCode, data)
+            handleAuthFlowResult(result, onResolutionRequired = null)
+        }
+    }
+
+    private suspend fun handleAuthFlowResult(
+        result: AuthFlowResult,
+        onResolutionRequired: ((IntentSender) -> Unit)?
+    ) {
+        when (result) {
+            is AuthFlowResult.Authorized -> {
+                val existingSettings = _uiState.value.settings
+                val resolvedAccount = result.account ?: existingSettings.driveEmail?.let { email ->
+                    DriveAuthAccount(
+                        sub = existingSettings.driveSub ?: email,
+                        email = email,
+                        displayName = existingSettings.driveName ?: email.substringBefore("@"),
+                        photoUrl = existingSettings.drivePhotoUrl
+                    )
+                }
+
+                if (resolvedAccount == null) {
+                    _uiState.update {
+                        it.copy(
+                            isCloudBusy = false,
+                            driveNeedsReauth = true,
+                            driveStatusLabel = "Profil Google introuvable"
+                        )
+                    }
+                    setMessage("Impossible de lire l'adresse email du compte Google. Vérifie ta connexion.")
+                    return
+                }
+
+                settingsStore.saveDriveAccount(
+                    sub = resolvedAccount.sub,
+                    email = resolvedAccount.email,
+                    name = resolvedAccount.displayName,
+                    photoUrl = resolvedAccount.photoUrl
+                )
+                _uiState.update {
+                    it.copy(
+                        isCloudBusy = false,
+                        driveNeedsReauth = false,
+                        driveStatusLabel = "Connecté à Google Drive (${resolvedAccount.email})"
+                    )
+                }
+                analytics.logCloudBackupAction("drive_sign_in")
+                setMessage("Compte Google connecté : ${resolvedAccount.email}")
+
+                // Si l'appareil est neuf (aucune dépense locale), on propose automatiquement de restaurer depuis appDataFolder
+                if (!repository.hasLocalExpenses()) {
+                    checkAndRequestDriveRestore(silentIfNotFound = true)
+                }
+            }
+
+            is AuthFlowResult.ResolutionRequired -> {
+                _uiState.update { it.copy(isCloudBusy = false) }
+                if (onResolutionRequired != null) {
+                    onResolutionRequired(result.intentSender)
                 } else {
-                    setMessage("Connexion Google impossible : ${err.localizedMessage ?: "erreur inconnue"}")
+                    _uiState.update { it.copy(driveNeedsReauth = true) }
+                    setMessage("Consentement Google Drive requis.")
+                }
+            }
+
+            AuthFlowResult.Cancelled -> {
+                _uiState.update { it.copy(isCloudBusy = false) }
+                setMessage("Connexion Google annulée. Tes données restent enregistrées localement.")
+            }
+
+            is AuthFlowResult.Error -> {
+                _uiState.update {
+                    it.copy(
+                        isCloudBusy = false,
+                        driveNeedsReauth = result.isNeedsReauth,
+                        driveStatusLabel = if (result.isNeedsReauth) {
+                            "Reconnexion Google requise"
+                        } else {
+                            it.driveStatusLabel
+                        }
+                    )
+                }
+                setMessage(result.message)
+            }
+        }
+    }
+
+    fun toggleAutoDriveBackup(enabled: Boolean) {
+        markUserActivity()
+        viewModelScope.launch {
+            settingsStore.updateAutoDriveBackup(enabled)
+            setMessage(
+                if (enabled) "Sauvegarde automatique Google Drive activée."
+                else "Sauvegarde automatique Google Drive mise en pause."
+            )
+        }
+    }
+
+    fun signOutGoogleDrive() {
+        autoBackupDebounceJob?.cancel()
+        hasPendingAutoBackup = false
+        viewModelScope.launch {
+            driveAuthManager.clearSessionCache()
+            settingsStore.clearDriveAccount()
+            _uiState.update {
+                it.copy(
+                    driveAccount = null,
+                    driveNeedsReauth = false,
+                    driveStatusLabel = "Sauvegarde locale uniquement",
+                    pendingDriveConflict = null,
+                    pendingDriveRestore = null,
+                    driveRestoreBlockedAlreadySynced = false,
+                    driveRestoreNeedsOverwriteConfirm = false
+                )
+            }
+            setMessage("Compte Google déconnecté. Tes données locales restent intactes.")
+        }
+    }
+
+    fun backupToGoogleDrive(forceOverwriteRemote: Boolean = false) {
+        viewModelScope.launch {
+            performDriveBackup(isAutomatic = false, forceOverwriteRemote = forceOverwriteRemote)
+        }
+    }
+
+    /**
+     * Planifie une sauvegarde automatique avec anti-rebond (debounce de 12s)
+     * afin de regrouper plusieurs saisies consécutives en un seul PATCH Drive.
+     */
+    private fun scheduleAutoDriveBackup() {
+        val state = _uiState.value
+        if (state.driveAccount == null || !state.settings.autoDriveBackupEnabled || state.driveNeedsReauth) {
+            return
+        }
+        hasPendingAutoBackup = true
+        autoBackupDebounceJob?.cancel()
+        autoBackupDebounceJob = viewModelScope.launch {
+            delay(AUTO_BACKUP_DEBOUNCE_MS)
+            if (hasPendingAutoBackup) {
+                performDriveBackup(isAutomatic = true, forceOverwriteRemote = false)
+            }
+        }
+    }
+
+    /**
+     * Appelé lorsque l'application passe en arrière-plan (ON_STOP) :
+     * verrouille immédiatement l'historique et déclenche la sauvegarde si des modifications
+     * sont en attente de debounce.
+     */
+    fun onAppBackgrounded() {
+        forceLockHistory()
+        val state = _uiState.value
+        if (
+            hasPendingAutoBackup &&
+            state.driveAccount != null &&
+            state.settings.autoDriveBackupEnabled &&
+            !state.driveNeedsReauth
+        ) {
+            autoBackupDebounceJob?.cancel()
+            viewModelScope.launch {
+                performDriveBackup(isAutomatic = true, forceOverwriteRemote = false)
+            }
+        }
+    }
+
+    private suspend fun performDriveBackup(
+        isAutomatic: Boolean,
+        forceOverwriteRemote: Boolean
+    ) {
+        val state = _uiState.value
+        val email = state.settings.driveEmail ?: return
+        val deviceId = state.settings.deviceId.ifBlank { settingsStore.getOrCreateDeviceId() }
+
+        hasPendingAutoBackup = false
+        if (!isAutomatic) {
+            _uiState.update {
+                it.copy(
+                    isCloudBusy = true,
+                    driveStatusLabel = "Sauvegarde vers Google Drive en cours..."
+                )
+            }
+        } else {
+            _uiState.update { it.copy(driveStatusLabel = "Sauvegarde automatique...") }
+        }
+
+        val payload = repository.exportLocalBackupPayload(
+            usdToCdfRate = state.settings.usdToCdfRate,
+            deviceId = deviceId,
+            deviceName = buildDeviceLabel(),
+            updatedAt = System.currentTimeMillis()
+        )
+
+        val uploadResult = driveBackupManager.uploadBackup(
+            knownEmail = email,
+            payload = payload,
+            cachedFileId = state.settings.lastDriveBackupFileId,
+            lastSyncedRemoteUpdatedAt = state.settings.lastSyncedRemoteUpdatedAt,
+            forceOverwriteRemote = forceOverwriteRemote
+        )
+
+        when (uploadResult) {
+            is DriveUploadResult.Success -> {
+                settingsStore.recordSuccessfulDriveSync(
+                    fileId = uploadResult.fileId,
+                    remoteUpdatedAt = uploadResult.updatedAt,
+                    signature = uploadResult.signature
+                )
+                _uiState.update {
+                    it.copy(
+                        isCloudBusy = false,
+                        driveNeedsReauth = false,
+                        pendingDriveConflict = null,
+                        driveStatusLabel = if (uploadResult.alreadyUpToDate) {
+                            "Déjà à jour sur Google Drive"
+                        } else {
+                            "Sauvegardé sur Google Drive"
+                        }
+                    )
+                }
+                if (!isAutomatic) {
+                    analytics.logCloudBackupAction(if (uploadResult.alreadyUpToDate) "already_up_to_date" else "drive_upload")
+                    setMessage(
+                        if (uploadResult.alreadyUpToDate) {
+                            "Ta sauvegarde Google Drive est déjà à jour."
+                        } else {
+                            "Sauvegarde enregistrée dans Google Drive (appDataFolder)."
+                        }
+                    )
+                }
+            }
+
+            is DriveUploadResult.ConflictDetected -> {
+                _uiState.update {
+                    it.copy(
+                        isCloudBusy = false,
+                        driveStatusLabel = "Conflit détecté avec un autre appareil",
+                        pendingDriveConflict = PendingDriveBackupPreview(
+                            fileId = uploadResult.remoteFileId,
+                            modifiedTimeIso = uploadResult.remoteModifiedTimeIso,
+                            summary = uploadResult.remoteSummary
+                        )
+                    )
+                }
+                setMessage(
+                    "Une sauvegarde plus récente d'un autre appareil existe sur Google Drive. Choisis comment résoudre."
+                )
+            }
+
+            is DriveUploadResult.NeedsReauth -> {
+                _uiState.update {
+                    it.copy(
+                        isCloudBusy = false,
+                        driveNeedsReauth = true,
+                        driveStatusLabel = "Session Google expirée — appuie sur « Se reconnecter »"
+                    )
+                }
+                if (!isAutomatic) {
+                    setMessage(uploadResult.message)
+                }
+            }
+
+            is DriveUploadResult.Error -> {
+                _uiState.update {
+                    it.copy(
+                        isCloudBusy = false,
+                        driveStatusLabel = if (uploadResult.isOffline) {
+                            "Hors ligne (données en sécurité localement)"
+                        } else {
+                            "Échec sauvegarde Drive"
+                        }
+                    )
+                }
+                if (!isAutomatic) {
+                    setMessage(uploadResult.message)
                 }
             }
         }
     }
 
-    fun signOutFirebase(context: Context) {
-        val cm = CredentialManager.create(context)
+    fun checkAndRequestDriveRestore(silentIfNotFound: Boolean = false) {
         viewModelScope.launch {
-            firebaseSync.signOut(cm)
-            _uiState.update { it.copy(firebaseAccount = null) }
-            setMessage("Compte Google déconnecté.")
+            val email = _uiState.value.settings.driveEmail ?: run {
+                setMessage("Connecte d'abord un compte Google.")
+                return@launch
+            }
+            _uiState.update { it.copy(isCloudBusy = true) }
+            val res = driveBackupManager.downloadLatestBackup(email)
+            _uiState.update { it.copy(isCloudBusy = false) }
+
+            when (res) {
+                is DriveDownloadResult.Found -> {
+                    val localSig = repository.getLocalDataSignature(_uiState.value.settings.usdToCdfRate)
+                    val hasLocal = repository.hasLocalExpenses()
+
+                    if (res.summary.contentSignature == localSig) {
+                        settingsStore.recordSuccessfulDriveSync(
+                            fileId = res.fileId,
+                            remoteUpdatedAt = res.summary.payload.updatedAt,
+                            signature = localSig
+                        )
+                        _uiState.update {
+                            it.copy(
+                                driveRestoreBlockedAlreadySynced = !silentIfNotFound,
+                                pendingDriveRestore = null,
+                                driveNeedsReauth = false
+                            )
+                        }
+                    } else {
+                        _uiState.update {
+                            it.copy(
+                                pendingDriveRestore = PendingDriveBackupPreview(
+                                    fileId = res.fileId,
+                                    modifiedTimeIso = res.modifiedTimeIso,
+                                    summary = res.summary
+                                ),
+                                driveRestoreBlockedAlreadySynced = false,
+                                driveRestoreNeedsOverwriteConfirm = hasLocal,
+                                driveNeedsReauth = false
+                            )
+                        }
+                    }
+                }
+
+                DriveDownloadResult.NotFound -> {
+                    settingsStore.clearRemoteFileReference()
+                    if (!silentIfNotFound) {
+                        setMessage("Aucune sauvegarde trouvée dans l'espace caché Google Drive (appDataFolder).")
+                    }
+                }
+
+                is DriveDownloadResult.NeedsReauth -> {
+                    _uiState.update {
+                        it.copy(
+                            driveNeedsReauth = true,
+                            driveStatusLabel = "Session Google expirée — appuie sur « Se reconnecter »"
+                        )
+                    }
+                    setMessage(res.message)
+                }
+
+                is DriveDownloadResult.Error -> {
+                    if (!silentIfNotFound) {
+                        setMessage(res.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun confirmDriveRestore(mode: RestoreMode) {
+        val preview = _uiState.value.pendingDriveRestore ?: _uiState.value.pendingDriveConflict ?: return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isCloudBusy = true) }
+            repository.restoreFromBackup(preview.summary, mode)
+            val newLocalSig = repository.getLocalDataSignature(_uiState.value.settings.usdToCdfRate)
+            settingsStore.recordSuccessfulDriveSync(
+                fileId = preview.fileId,
+                remoteUpdatedAt = preview.summary.payload.updatedAt,
+                signature = newLocalSig
+            )
+            analytics.logCloudBackupAction("drive_restore", mode.name)
+            _uiState.update {
+                it.copy(
+                    isCloudBusy = false,
+                    pendingDriveRestore = null,
+                    pendingDriveConflict = null,
+                    driveRestoreNeedsOverwriteConfirm = false,
+                    driveStatusLabel = "Données restaurées depuis Google Drive"
+                )
+            }
+            refreshReport()
+            setMessage("Données restaurées depuis Google Drive (${if (mode == RestoreMode.MERGE) "Fusion" else "Remplacement"}). ")
+        }
+    }
+
+    fun dismissDriveDialogs() {
+        _uiState.update {
+            it.copy(
+                pendingDriveRestore = null,
+                pendingDriveConflict = null,
+                driveRestoreBlockedAlreadySynced = false,
+                driveRestoreNeedsOverwriteConfirm = false
+            )
         }
     }
 
@@ -244,6 +697,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             repository.addExpense(amount, currency, entityId, productId, timestamp, note)
             analytics.logExpenseRecorded(currency.name)
             setMessage("Sortie enregistrée hors ligne (Asante !).")
+            scheduleAutoDriveBackup()
         }
     }
 
@@ -253,6 +707,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             if (name.isNotBlank()) {
                 repository.addEntity(name)
                 setMessage("Entité « ${name.trim()} » ajoutée.")
+                scheduleAutoDriveBackup()
             }
         }
     }
@@ -263,6 +718,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             if (name.isNotBlank()) {
                 repository.addProduct(name)
                 setMessage("Produit/Motif « ${name.trim()} » ajouté.")
+                scheduleAutoDriveBackup()
             }
         }
     }
@@ -285,6 +741,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
                 DeleteTargetType.PRODUCT -> repository.deleteProductAndLinkedData(target.id)
             }
             setMessage("Suppression définitive effectuée.")
+            scheduleAutoDriveBackup()
         }
     }
 
@@ -338,6 +795,7 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             settingsStore.updateNotifications(dailyNotif, morning7am)
             NotificationScheduler.scheduleAll(getApplication(), dailyNotif, morning7am)
             setMessage("Préférences enregistrées.")
+            scheduleAutoDriveBackup()
         }
     }
 
@@ -362,7 +820,13 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
     }
 
     suspend fun buildBackupJsonString(): String {
-        val payload = repository.exportLocalBackupPayload(_uiState.value.settings.usdToCdfRate)
+        val state = _uiState.value
+        val deviceId = state.settings.deviceId.ifBlank { settingsStore.getOrCreateDeviceId() }
+        val payload = repository.exportLocalBackupPayload(
+            usdToCdfRate = state.settings.usdToCdfRate,
+            deviceId = deviceId,
+            deviceName = buildDeviceLabel()
+        )
         return jsonBackupManager.serialize(payload)
     }
 
@@ -385,91 +849,12 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             setMessage(
                 "Restauration JSON (${if (mode == RestoreMode.MERGE) "Fusion" else "Remplacement"}) réussie."
             )
+            scheduleAutoDriveBackup()
         }
     }
 
     fun dismissLocalJsonRestore() {
         _uiState.update { it.copy(pendingJsonRestore = null) }
-    }
-
-    fun backupToFirebase() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isCloudBusy = true) }
-            val payload = repository.exportLocalBackupPayload(_uiState.value.settings.usdToCdfRate)
-            val result = firebaseSync.uploadBackup(payload)
-            _uiState.update { it.copy(isCloudBusy = false) }
-            result.onSuccess {
-                analytics.logCloudBackupAction("upload")
-                setMessage("Sauvegarde envoyée sur Firebase (Juwayote).")
-            }.onFailure { err ->
-                setMessage("Échec de la sauvegarde Cloud : ${err.localizedMessage ?: "erreur réseau"}")
-            }
-        }
-    }
-
-    /**
-     * Vérifie d'abord si les données Cloud ne sont pas déjà disponibles localement avant
-     * d'autoriser la restauration, et exige confirmation si des données locales existent déjà.
-     */
-    fun checkAndRequestCloudRestore() {
-        viewModelScope.launch {
-            _uiState.update { it.copy(isCloudBusy = true) }
-            val res = firebaseSync.downloadLatestBackupSummary()
-            _uiState.update { it.copy(isCloudBusy = false) }
-
-            res.onFailure { err ->
-                setMessage("Erreur lors de la vérification Cloud : ${err.localizedMessage ?: "erreur réseau"}")
-            }.onSuccess { summary ->
-                if (summary == null) {
-                    setMessage("Aucune sauvegarde trouvée sur votre compte Firebase.")
-                    return@onSuccess
-                }
-                val localSig = repository.getLocalDataSignature(_uiState.value.settings.usdToCdfRate)
-                val hasLocal = repository.hasLocalExpenses()
-
-                if (summary.contentSignature == localSig) {
-                    _uiState.update {
-                        it.copy(
-                            cloudRestoreBlockedAlreadySynced = true,
-                            pendingCloudRestore = null
-                        )
-                    }
-                } else {
-                    _uiState.update {
-                        it.copy(
-                            pendingCloudRestore = summary,
-                            cloudRestoreBlockedAlreadySynced = false,
-                            cloudRestoreNeedsOverwriteConfirm = hasLocal
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    fun confirmCloudRestore(mode: RestoreMode) {
-        val summary = _uiState.value.pendingCloudRestore ?: return
-        viewModelScope.launch {
-            repository.restoreFromBackup(summary, mode)
-            analytics.logCloudBackupAction("restore", mode.name)
-            _uiState.update {
-                it.copy(
-                    pendingCloudRestore = null,
-                    cloudRestoreNeedsOverwriteConfirm = false
-                )
-            }
-            setMessage("Données restaurées depuis Firebase.")
-        }
-    }
-
-    fun dismissCloudRestoreDialogs() {
-        _uiState.update {
-            it.copy(
-                pendingCloudRestore = null,
-                cloudRestoreBlockedAlreadySynced = false,
-                cloudRestoreNeedsOverwriteConfirm = false
-            )
-        }
     }
 
     fun clearMessage() {
@@ -478,5 +863,15 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
 
     private fun setMessage(msg: String) {
         _uiState.update { it.copy(statusMessage = msg) }
+    }
+
+    private fun buildDeviceLabel(): String {
+        val manufacturer = Build.MANUFACTURER.orEmpty().trim()
+        val model = Build.MODEL.orEmpty().trim()
+        return if (model.startsWith(manufacturer, ignoreCase = true)) {
+            model.ifBlank { "Android" }
+        } else {
+            "$manufacturer $model".trim().ifBlank { "Android" }
+        }
     }
 }

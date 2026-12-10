@@ -105,8 +105,17 @@ class JuwayoteRepository(
         )
     }
 
-    suspend fun exportLocalBackupPayload(usdToCdfRate: Double): JuwayoteBackupPayload {
+    suspend fun exportLocalBackupPayload(
+        usdToCdfRate: Double,
+        deviceId: String = "",
+        deviceName: String = "",
+        updatedAt: Long = System.currentTimeMillis()
+    ): JuwayoteBackupPayload {
         return JuwayoteBackupPayload(
+            exportedAt = updatedAt,
+            updatedAt = updatedAt,
+            deviceId = deviceId,
+            deviceName = deviceName,
             usdToCdfRate = usdToCdfRate,
             entities = personDao.getAllOnce(),
             products = productDao.getAllOnce(),

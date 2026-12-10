@@ -114,7 +114,7 @@ fun AboutScreen() {
                         fontSize = 13.sp
                     )
                     Text(
-                        "• Sauvegarde flexible : export/import JSON local et sauvegarde/restauration Cloud optionnelle.",
+                        "• Sauvegarde flexible : export/import JSON local et sauvegarde/restauration automatique privée sur Google Drive (appDataFolder).",
                         color = MaterialTheme.colorScheme.onSurface,
                         fontSize = 13.sp
                     )
@@ -180,7 +180,7 @@ fun AboutScreen() {
                     fontSize = 12.sp
                 )
                 Text(
-                    "Last update: 2026 12 08",
+                    "Last update: 2026 12 09",
                     color = MaterialTheme.colorScheme.secondary,
                     fontSize = 12.sp,
                     fontWeight = FontWeight.Bold

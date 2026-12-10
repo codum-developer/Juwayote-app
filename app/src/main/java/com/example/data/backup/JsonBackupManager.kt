@@ -9,17 +9,24 @@ import org.json.JSONObject
 import java.security.MessageDigest
 
 /**
- * Charge utile complète d'une sauvegarde Juwayote (locale JSON ou restaurée depuis le Cloud).
+ * Charge utile complète d'une sauvegarde Juwayote (locale JSON ou Google Drive appDataFolder).
  */
 data class JuwayoteBackupPayload(
     val app: String = "Juwayote",
-    val schemaVersion: Int = 1,
+    val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis(),
+    val deviceId: String = "",
+    val deviceName: String = "",
     val usdToCdfRate: Double = 2850.0,
     val entities: List<PersonEntity>,
     val products: List<ProductEntity>,
     val expenses: List<ExpenseEntity>
-)
+) {
+    companion object {
+        const val CURRENT_SCHEMA_VERSION = 2
+    }
+}
 
 data class BackupSummary(
     val payload: JuwayoteBackupPayload,
@@ -39,7 +46,8 @@ enum class RestoreMode {
 }
 
 /**
- * Sérialisation et analyse JSON locale sans dépendance externe grâce à org.json.
+ * Sérialisation, validation stricte de schéma et calcul d'empreinte SHA-256
+ * sans dépendance externe grâce à org.json.
  */
 class JsonBackupManager {
 
@@ -48,6 +56,9 @@ class JsonBackupManager {
             put("app", payload.app)
             put("schemaVersion", payload.schemaVersion)
             put("exportedAt", payload.exportedAt)
+            put("updatedAt", payload.updatedAt)
+            put("deviceId", payload.deviceId)
+            put("deviceName", payload.deviceName)
             put("usdToCdfRate", payload.usdToCdfRate)
 
             put("entities", JSONArray().apply {
@@ -87,62 +98,116 @@ class JsonBackupManager {
         return root.toString(2)
     }
 
+    /**
+     * Analyse et valide strictement la structure JSON avant toute injection dans Room
+     * pour éviter qu'un fichier corrompu ou d'une version future incompatible n'altère l'app.
+     */
     fun parseAndSummarize(rawJson: String): BackupSummary {
         val root = JSONObject(rawJson)
-        val entitiesArr = root.optJSONArray("entities") ?: JSONArray()
-        val productsArr = root.optJSONArray("products") ?: JSONArray()
-        val expensesArr = root.optJSONArray("expenses") ?: JSONArray()
+
+        val appName = root.optString("app", "")
+        if (appName != "Juwayote") {
+            throw IllegalArgumentException("Ce fichier n'est pas une sauvegarde Juwayote valide.")
+        }
+
+        val schemaVersion = root.optInt("schemaVersion", -1)
+        if (schemaVersion !in 1..JuwayoteBackupPayload.CURRENT_SCHEMA_VERSION) {
+            throw IllegalArgumentException(
+                "Version de sauvegarde non supportée (v$schemaVersion). Mets à jour Juwayote avant de restaurer."
+            )
+        }
+
+        val rate = root.optDouble("usdToCdfRate", 2850.0)
+        if (rate.isNaN() || rate.isInfinite() || rate <= 0.0) {
+            throw IllegalArgumentException("Taux de change invalide dans la sauvegarde.")
+        }
+
+        val entitiesArr = root.optJSONArray("entities")
+            ?: throw IllegalArgumentException("Liste des entités manquante dans la sauvegarde.")
+        val productsArr = root.optJSONArray("products")
+            ?: throw IllegalArgumentException("Liste des motifs manquante dans la sauvegarde.")
+        val expensesArr = root.optJSONArray("expenses")
+            ?: throw IllegalArgumentException("Liste des dépenses manquante dans la sauvegarde.")
 
         val entities = buildList {
             for (i in 0 until entitiesArr.length()) {
                 val obj = entitiesArr.getJSONObject(i)
+                val name = obj.optString("name", "").trim()
+                if (name.isEmpty()) {
+                    throw IllegalArgumentException("Une entité possède un nom vide.")
+                }
                 add(
                     PersonEntity(
                         id = obj.optLong("id", 0L),
-                        name = obj.getString("name"),
+                        name = name,
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                     )
                 )
             }
         }
+        val validEntityIds = entities.map { it.id }.toHashSet()
 
         val products = buildList {
             for (i in 0 until productsArr.length()) {
                 val obj = productsArr.getJSONObject(i)
+                val name = obj.optString("name", "").trim()
+                if (name.isEmpty()) {
+                    throw IllegalArgumentException("Un produit/motif possède un nom vide.")
+                }
                 add(
                     ProductEntity(
                         id = obj.optLong("id", 0L),
-                        name = obj.getString("name"),
+                        name = name,
                         createdAt = obj.optLong("createdAt", System.currentTimeMillis())
                     )
                 )
             }
         }
+        val validProductIds = products.map { it.id }.toHashSet()
 
         val expenses = buildList {
             for (i in 0 until expensesArr.length()) {
                 val obj = expensesArr.getJSONObject(i)
-                val currName = obj.optString("currency", CurrencyCode.CDF.name)
-                val currency = CurrencyCode.entries.firstOrNull { it.name == currName } ?: CurrencyCode.CDF
+                val amount = obj.getDouble("amount")
+                if (amount.isNaN() || amount.isInfinite() || amount <= 0.0) {
+                    throw IllegalArgumentException("Montant de dépense invalide dans la sauvegarde.")
+                }
+                val currName = obj.optString("currency", "")
+                val currency = CurrencyCode.entries.firstOrNull { it.name == currName }
+                    ?: throw IllegalArgumentException("Devise inconnue dans la sauvegarde : $currName")
+                val entityId = obj.getLong("entityId")
+                val productId = obj.getLong("productId")
+                if (entityId !in validEntityIds || productId !in validProductIds) {
+                    throw IllegalArgumentException("Référence entité/motif incohérente dans la sauvegarde.")
+                }
+                val timestamp = obj.getLong("timestamp")
+                if (timestamp <= 0L) {
+                    throw IllegalArgumentException("Horodatage de dépense invalide dans la sauvegarde.")
+                }
                 add(
                     ExpenseEntity(
                         id = obj.optLong("id", 0L),
-                        amount = obj.getDouble("amount"),
+                        amount = amount,
                         currency = currency,
-                        entityId = obj.getLong("entityId"),
-                        productId = obj.getLong("productId"),
-                        timestamp = obj.getLong("timestamp"),
+                        entityId = entityId,
+                        productId = productId,
+                        timestamp = timestamp,
                         note = obj.optString("note", "")
                     )
                 )
             }
         }
 
+        val exportedAt = root.optLong("exportedAt", System.currentTimeMillis())
+        val updatedAt = root.optLong("updatedAt", exportedAt)
         val payload = JuwayoteBackupPayload(
-            app = root.optString("app", "Juwayote"),
-            schemaVersion = root.optInt("schemaVersion", 1),
-            exportedAt = root.optLong("exportedAt", System.currentTimeMillis()),
-            usdToCdfRate = root.optDouble("usdToCdfRate", 2850.0),
+            app = appName,
+            schemaVersion = schemaVersion,
+            exportedAt = exportedAt,
+            updatedAt = updatedAt,
+            deviceId = root.optString("deviceId", ""),
+            deviceName = root.optString("deviceName", ""),
+            usdToCdfRate = rate,
             entities = entities,
             products = products,
             expenses = expenses

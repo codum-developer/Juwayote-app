@@ -9,6 +9,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
@@ -76,11 +77,21 @@ class MainActivity : ComponentActivity() {
                     ActivityResultContracts.RequestPermission()
                 ) { /* Fallback géré proprement dans NotificationWorkers */ }
 
+                // Lanceur officiel Android pour afficher la fenêtre de consentement Google OAuth (AuthorizationClient)
+                val googleAuthLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartIntentSenderForResult()
+                ) { activityResult ->
+                    viewModel.handleGoogleAuthActivityResult(
+                        resultCode = activityResult.resultCode,
+                        data = activityResult.data
+                    )
+                }
+
                 LaunchedEffect(Unit) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                         notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                     }
-                    viewModel.attemptSilentGoogleSignIn(context)
+                    viewModel.checkDriveSessionOnStartup()
                 }
 
                 LaunchedEffect(state.isReady, state.settings.isSetupComplete) {
@@ -89,12 +100,12 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                // Verrouillage automatique du PIN lorsque l'app passe en arrière-plan ou après inactivité
+                // Verrouillage automatique du PIN et déclenchement d'une sauvegarde en attente lors du passage en arrière-plan
                 val lifecycleOwner = LocalLifecycleOwner.current
                 DisposableEffect(lifecycleOwner) {
                     val observer = LifecycleEventObserver { _, event ->
                         when (event) {
-                            Lifecycle.Event.ON_STOP -> viewModel.forceLockHistory()
+                            Lifecycle.Event.ON_STOP -> viewModel.onAppBackgrounded()
                             Lifecycle.Event.ON_START -> viewModel.lockOnBackgroundOrTimeout()
                             else -> Unit
                         }
@@ -266,12 +277,20 @@ class MainActivity : ComponentActivity() {
                                         onImportJsonSaf = {
                                             importJsonLauncher.launch(arrayOf("application/json", "text/plain"))
                                         },
-                                        onStartGoogleSignIn = { viewModel.signInWithGoogle(this@MainActivity) },
-                                        onUploadFirebaseBackup = viewModel::backupToFirebase,
-                                        onRequestCloudRestore = viewModel::checkAndRequestCloudRestore,
-                                        onConfirmCloudRestore = viewModel::confirmCloudRestore,
-                                        onDismissCloudDialogs = viewModel::dismissCloudRestoreDialogs,
-                                        onSignOutFirebase = { viewModel.signOutFirebase(context) },
+                                        onStartGoogleDriveSignIn = {
+                                            viewModel.startGoogleDriveSignIn { intentSender ->
+                                                googleAuthLauncher.launch(
+                                                    IntentSenderRequest.Builder(intentSender).build()
+                                                )
+                                            }
+                                        },
+                                        onToggleAutoDriveBackup = viewModel::toggleAutoDriveBackup,
+                                        onBackupToDriveNow = { viewModel.backupToGoogleDrive(forceOverwriteRemote = false) },
+                                        onForceOverwriteDriveBackup = { viewModel.backupToGoogleDrive(forceOverwriteRemote = true) },
+                                        onRequestDriveRestore = { viewModel.checkAndRequestDriveRestore(silentIfNotFound = false) },
+                                        onConfirmDriveRestore = viewModel::confirmDriveRestore,
+                                        onDismissDriveDialogs = viewModel::dismissDriveDialogs,
+                                        onSignOutGoogleDrive = viewModel::signOutGoogleDrive,
                                         onConfirmJsonRestore = viewModel::confirmLocalJsonRestore,
                                         onDismissJsonRestore = viewModel::dismissLocalJsonRestore
                                     )

@@ -13,14 +13,18 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudQueue
 import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.UploadFile
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -74,12 +78,14 @@ fun SettingsScreen(
     onExportJsonSaf: () -> Unit,
     onShareJsonFallback: () -> Unit,
     onImportJsonSaf: () -> Unit,
-    onStartGoogleSignIn: () -> Unit,
-    onUploadFirebaseBackup: () -> Unit,
-    onRequestCloudRestore: () -> Unit,
-    onConfirmCloudRestore: (RestoreMode) -> Unit,
-    onDismissCloudDialogs: () -> Unit,
-    onSignOutFirebase: () -> Unit,
+    onStartGoogleDriveSignIn: () -> Unit,
+    onToggleAutoDriveBackup: (Boolean) -> Unit,
+    onBackupToDriveNow: () -> Unit,
+    onForceOverwriteDriveBackup: () -> Unit,
+    onRequestDriveRestore: () -> Unit,
+    onConfirmDriveRestore: (RestoreMode) -> Unit,
+    onDismissDriveDialogs: () -> Unit,
+    onSignOutGoogleDrive: () -> Unit,
     onConfirmJsonRestore: (RestoreMode) -> Unit,
     onDismissJsonRestore: () -> Unit
 ) {
@@ -94,6 +100,7 @@ fun SettingsScreen(
 
     val nf = NumberFormat.getNumberInstance(Locale.FRANCE)
     val df = SimpleDateFormat("dd/MM/yyyy", Locale.FRANCE)
+    val dateTimeFmt = SimpleDateFormat("dd/MM/yyyy 'à' HH:mm", Locale.FRANCE)
 
     Box(
         modifier = Modifier
@@ -118,7 +125,7 @@ fun SettingsScreen(
             // Rappel sauvegarde locale avant mise à jour
             Card(colors = CardDefaults.cardColors(containerColor = JuwayotePalette.AccentGold.copy(alpha = 0.28f))) {
                 Text(
-                    "Rappel important : avant toute mise à jour de l'APK, exporte une sauvegarde JSON locale et conserve la même clé de signature pour éviter toute perte de données.",
+                    "Rappel important : avant toute mise à jour de l'APK, exporte une sauvegarde JSON locale ou lance une sauvegarde Google Drive pour éviter toute perte de données.",
                     color = MaterialTheme.colorScheme.onSurface,
                     fontSize = 12.5.sp,
                     modifier = Modifier.padding(12.dp)
@@ -215,24 +222,54 @@ fun SettingsScreen(
                 }
             }
 
-            // Intégration Firebase "Juwayote"
+            // Sauvegarde Google Drive isolée (appDataFolder)
             Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)) {
                 Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Sauvegarde Cloud Firebase (Juwayote)", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "Sauvegarde Google Drive (Espace privé)",
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (state.driveAccount != null && !state.driveNeedsReauth) {
+                                MaterialTheme.colorScheme.secondary.copy(alpha = 0.2f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            }
+                        ) {
+                            Text(
+                                text = when {
+                                    state.driveAccount == null -> "Hors ligne"
+                                    state.driveNeedsReauth -> "À reconnecter"
+                                    else -> "appDataFolder"
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (state.driveNeedsReauth) JuwayotePalette.Danger else MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
 
-                    val account = state.firebaseAccount
+                    val account = state.driveAccount
                     if (account == null) {
                         Text(
-                            "Connecte ton compte Google pour sauvegarder et restaurer tes données sur Firebase.",
+                            "Connecte ton compte Google pour sauvegarder automatiquement tes données dans le dossier caché et protégé de l'application sur Google Drive (non modifiable manuellement dans Mon Drive).",
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             fontSize = 13.sp
                         )
                         Button(
-                            onClick = onStartGoogleSignIn,
+                            onClick = onStartGoogleDriveSignIn,
                             enabled = !state.isCloudBusy,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("firebase_google_signin_button")
+                                .testTag("drive_google_signin_button")
                         ) {
                             if (state.isCloudBusy) {
                                 CircularProgressIndicator(
@@ -247,7 +284,7 @@ fun SettingsScreen(
                             }
                         }
                     } else {
-                        // Une fois le compte connecté : carte compte SANS mot de passe + bouton Restaurer les données
+                        // Carte compte connecté (sans mot de passe) + état + date de dernière sauvegarde
                         Surface(
                             color = JuwayotePalette.PrimaryDark.copy(alpha = 0.55f),
                             shape = MaterialTheme.shapes.medium
@@ -258,45 +295,113 @@ fun SettingsScreen(
                                     .padding(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Text(account.displayName, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = if (state.driveNeedsReauth) Icons.Rounded.WarningAmber else Icons.Rounded.CloudDone,
+                                        contentDescription = null,
+                                        tint = if (state.driveNeedsReauth) JuwayotePalette.Danger else MaterialTheme.colorScheme.secondary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(account.displayName, color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold)
+                                }
                                 Text(account.email, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
                                 Text(
-                                    "Compte Firebase vérifié • ID : ${account.uid.take(10)}…",
-                                    color = MaterialTheme.colorScheme.secondary,
+                                    text = "État : ${state.driveStatusLabel}",
+                                    color = if (state.driveNeedsReauth) JuwayotePalette.Danger else MaterialTheme.colorScheme.secondary,
+                                    fontSize = 12.sp
+                                )
+                                val lastSyncText = if (state.settings.lastDriveBackupAt > 0L) {
+                                    "Dernière sauvegarde Drive : ${dateTimeFmt.format(Date(state.settings.lastDriveBackupAt))}"
+                                } else {
+                                    "Aucune sauvegarde Drive effectuée sur cet appareil."
+                                }
+                                Text(
+                                    text = lastSyncText,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     fontSize = 11.5.sp
                                 )
                             }
                         }
+
+                        if (state.driveNeedsReauth) {
+                            Button(
+                                onClick = onStartGoogleDriveSignIn,
+                                enabled = !state.isCloudBusy,
+                                colors = ButtonDefaults.buttonColors(containerColor = JuwayotePalette.Danger),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("drive_reauth_button")
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Se reconnecter à Google Drive")
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    "Sauvegarde automatique",
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    fontWeight = FontWeight.Medium
+                                )
+                                Text(
+                                    "Envoie discrètement après chaque modification (délai anti-rebond) et à la fermeture.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Switch(
+                                checked = state.settings.autoDriveBackupEnabled,
+                                onCheckedChange = onToggleAutoDriveBackup,
+                                modifier = Modifier.testTag("drive_auto_backup_switch")
+                            )
+                        }
+
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             Button(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("firebase_upload_backup_button"),
+                                    .testTag("drive_upload_backup_button"),
                                 enabled = !state.isCloudBusy,
-                                onClick = onUploadFirebaseBackup
+                                onClick = onBackupToDriveNow
                             ) {
-                                Text("Sauvegarder Cloud")
+                                if (state.isCloudBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Text("Sauvegarder")
+                                }
                             }
                             Button(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .testTag("firebase_restore_data_button"),
+                                    .testTag("drive_restore_data_button"),
                                 enabled = !state.isCloudBusy,
                                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
-                                onClick = onRequestCloudRestore
+                                onClick = onRequestDriveRestore
                             ) {
                                 Text(
-                                    "Restaurer les données",
+                                    "Restaurer",
                                     color = MaterialTheme.colorScheme.onSecondary,
                                     fontWeight = FontWeight.Bold
                                 )
                             }
                         }
+
                         TextButton(
-                            onClick = onSignOutFirebase,
-                            modifier = Modifier.testTag("firebase_signout_button")
+                            onClick = onSignOutGoogleDrive,
+                            modifier = Modifier.testTag("drive_signout_button")
                         ) {
-                            Text("Déconnecter le compte", color = JuwayotePalette.Danger)
+                            Text("Déconnecter le compte Google", color = JuwayotePalette.Danger)
                         }
                     }
                 }
@@ -427,48 +532,99 @@ fun SettingsScreen(
         )
     }
 
-    if (state.cloudRestoreBlockedAlreadySynced) {
+    if (state.driveRestoreBlockedAlreadySynced) {
         AlertDialog(
-            onDismissRequest = onDismissCloudDialogs,
+            onDismissRequest = onDismissDriveDialogs,
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Données déjà présentes localement", color = MaterialTheme.colorScheme.onSurface) },
+            title = { Text("Données déjà à jour", color = MaterialTheme.colorScheme.onSurface) },
             text = {
                 Text(
-                    "Les données de votre sauvegarde Cloud sont déjà disponibles et identiques sur cet appareil. Aucune restauration n'est nécessaire.",
+                    "Les données de votre sauvegarde Google Drive (appDataFolder) sont déjà identiques à celles présentes sur cet appareil.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             confirmButton = {
-                Button(onClick = onDismissCloudDialogs) { Text("OK (Sawa)") }
+                Button(onClick = onDismissDriveDialogs) { Text("OK (Sawa)") }
             }
         )
     }
 
-    state.pendingCloudRestore?.let { summary ->
+    state.pendingDriveRestore?.let { preview ->
+        val summary = preview.summary
+        val backupDate = dateTimeFmt.format(Date(summary.payload.updatedAt))
+        val deviceLabel = summary.payload.deviceName.ifBlank { "Appareil précédent" }
+        val warn = if (state.driveRestoreNeedsOverwriteConfirm) {
+            "\n\nATTENTION : Des données locales existent déjà sur cet appareil. Choisis « Fusionner » pour conserver les deux ou « Remplacer » pour écraser les données locales."
+        } else {
+            ""
+        }
         AlertDialog(
-            onDismissRequest = onDismissCloudDialogs,
+            onDismissRequest = onDismissDriveDialogs,
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Restaurer depuis Firebase", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
+            title = { Text("Restaurer depuis Google Drive", color = MaterialTheme.colorScheme.onSurface, fontWeight = FontWeight.Bold) },
             text = {
-                val warn = if (state.cloudRestoreNeedsOverwriteConfirm) {
-                    "\n\nATTENTION : Des données locales existent déjà sur cet appareil. Confirme si tu veux Fusionner ou Remplacer."
-                } else ""
                 Text(
-                    "Sauvegarde Cloud détectée : ${summary.expenseCount} dépense(s) (${nf.format(summary.totalCdf)} FC + ${nf.format(summary.totalUsd)} USD).$warn",
+                    "Sauvegarde trouvée dans appDataFolder :\n" +
+                        "• Date : $backupDate\n" +
+                        "• Appareil : $deviceLabel (schéma v${summary.payload.schemaVersion})\n" +
+                        "• Contenu : ${summary.expenseCount} dépense(s), ${summary.entityCount} entité(s), ${summary.productCount} motif(s)\n" +
+                        "• Totaux : ${nf.format(summary.totalCdf)} FC + ${nf.format(summary.totalUsd)} USD" +
+                        warn,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             },
             confirmButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Button(onClick = { onConfirmCloudRestore(RestoreMode.MERGE) }) { Text("Fusionner") }
+                    Button(onClick = { onConfirmDriveRestore(RestoreMode.MERGE) }) { Text("Fusionner") }
                     Button(
                         colors = ButtonDefaults.buttonColors(containerColor = JuwayotePalette.Danger),
-                        onClick = { onConfirmCloudRestore(RestoreMode.REPLACE) }
+                        onClick = { onConfirmDriveRestore(RestoreMode.REPLACE) }
                     ) { Text("Remplacer") }
                 }
             },
             dismissButton = {
-                TextButton(onClick = onDismissCloudDialogs) { Text("Annuler") }
+                TextButton(onClick = onDismissDriveDialogs) { Text("Annuler") }
+            }
+        )
+    }
+
+    state.pendingDriveConflict?.let { conflict ->
+        val summary = conflict.summary
+        val backupDate = dateTimeFmt.format(Date(summary.payload.updatedAt))
+        val deviceLabel = summary.payload.deviceName.ifBlank { "un autre appareil" }
+        AlertDialog(
+            onDismissRequest = onDismissDriveDialogs,
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Conflit multi-appareils détecté", color = JuwayotePalette.Danger, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "Une sauvegarde plus récente provenant de $deviceLabel ($backupDate) est déjà présente sur Google Drive :\n" +
+                        "• ${summary.expenseCount} dépense(s) • ${nf.format(summary.totalCdf)} FC + ${nf.format(summary.totalUsd)} USD\n\n" +
+                        "Pour éviter d'écraser ces données par erreur, que veux-tu faire ?",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            },
+            confirmButton = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = { onConfirmDriveRestore(RestoreMode.MERGE) }
+                    ) {
+                        Text("Fusionner Drive avec cet appareil")
+                    }
+                    OutlinedButton(
+                        modifier = Modifier.fillMaxWidth(),
+                        onClick = {
+                            onDismissDriveDialogs()
+                            onForceOverwriteDriveBackup()
+                        }
+                    ) {
+                        Text("Écraser Drive avec cet appareil", color = JuwayotePalette.Danger)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = onDismissDriveDialogs) { Text("Plus tard") }
             }
         )
     }
