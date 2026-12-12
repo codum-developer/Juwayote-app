@@ -22,6 +22,7 @@ import com.example.data.local.ExpenseWithDetails
 import com.example.data.local.JuwayoteDatabase
 import com.example.data.local.PersonEntity
 import com.example.data.local.ProductEntity
+import com.example.data.local.RankingRow
 import com.example.data.preferences.SecurityPinManager
 import com.example.data.preferences.SettingsDataStore
 import com.example.data.preferences.UserSettings
@@ -63,6 +64,20 @@ data class PendingDriveBackupPreview(
     val summary: BackupSummary
 )
 
+enum class RankingCategory {
+    ENTITY,
+    PRODUCT
+}
+
+data class RankingDetailState(
+    val category: RankingCategory,
+    val rank: Int,
+    val row: RankingRow,
+    val periodLabel: String,
+    val operations: List<ExpenseWithDetails> = emptyList(),
+    val isLoading: Boolean = false
+)
+
 data class JuwayoteUiState(
     val isReady: Boolean = false,
     val settings: UserSettings = UserSettings(),
@@ -73,6 +88,7 @@ data class JuwayoteUiState(
     val products: List<ProductEntity> = emptyList(),
     val expenses: List<ExpenseWithDetails> = emptyList(),
     val reportData: PeriodReportData? = null,
+    val rankingDetail: RankingDetailState? = null,
     val selectedPeriodStart: Long = defaultMonthStart(),
     val selectedPeriodEnd: Long = defaultMonthEnd(),
     val selectedPeriodLabel: String = "Mois en cours",
@@ -627,7 +643,12 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
 
     fun selectTab(tab: AppDestination) {
         pinManager.recordActivityTimestamp()
-        _uiState.update { it.copy(currentTab = tab) }
+        _uiState.update {
+            it.copy(
+                currentTab = tab,
+                rankingDetail = if (tab == AppDestination.REPORTS) it.rankingDetail else null
+            )
+        }
         analytics.logScreenView(tab.name)
         if (tab == AppDestination.REPORTS) refreshReport()
     }
@@ -751,7 +772,8 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
             it.copy(
                 selectedPeriodStart = startMillis,
                 selectedPeriodEnd = endMillis,
-                selectedPeriodLabel = label
+                selectedPeriodLabel = label,
+                rankingDetail = null
             )
         }
         refreshReport()
@@ -765,8 +787,83 @@ class JuwayoteViewModel(application: Application) : AndroidViewModel(application
                 endMillis = state.selectedPeriodEnd,
                 usdToCdfRate = state.settings.usdToCdfRate
             )
-            _uiState.update { it.copy(reportData = report) }
+            val currentDetail = state.rankingDetail
+            if (currentDetail != null) {
+                val ops = when (currentDetail.category) {
+                    RankingCategory.ENTITY -> repository.getEntityExpensesForPeriod(
+                        entityId = currentDetail.row.id,
+                        startMillis = state.selectedPeriodStart,
+                        endMillis = state.selectedPeriodEnd
+                    )
+                    RankingCategory.PRODUCT -> repository.getProductExpensesForPeriod(
+                        productId = currentDetail.row.id,
+                        startMillis = state.selectedPeriodStart,
+                        endMillis = state.selectedPeriodEnd
+                    )
+                }
+                val refreshedRow = when (currentDetail.category) {
+                    RankingCategory.ENTITY -> report.entityRankings.firstOrNull { it.id == currentDetail.row.id }
+                    RankingCategory.PRODUCT -> report.productRankings.firstOrNull { it.id == currentDetail.row.id }
+                } ?: currentDetail.row
+                _uiState.update {
+                    it.copy(
+                        reportData = report,
+                        rankingDetail = currentDetail.copy(
+                            row = refreshedRow,
+                            periodLabel = state.selectedPeriodLabel,
+                            operations = ops,
+                            isLoading = false
+                        )
+                    )
+                }
+            } else {
+                _uiState.update { it.copy(reportData = report) }
+            }
         }
+    }
+
+    fun openRankingDetail(category: RankingCategory, rank: Int, row: RankingRow) {
+        markUserActivity()
+        val state = _uiState.value
+        _uiState.update {
+            it.copy(
+                rankingDetail = RankingDetailState(
+                    category = category,
+                    rank = rank,
+                    row = row,
+                    periodLabel = state.selectedPeriodLabel,
+                    operations = emptyList(),
+                    isLoading = true
+                )
+            )
+        }
+        viewModelScope.launch {
+            val ops = when (category) {
+                RankingCategory.ENTITY -> repository.getEntityExpensesForPeriod(
+                    entityId = row.id,
+                    startMillis = state.selectedPeriodStart,
+                    endMillis = state.selectedPeriodEnd
+                )
+                RankingCategory.PRODUCT -> repository.getProductExpensesForPeriod(
+                    productId = row.id,
+                    startMillis = state.selectedPeriodStart,
+                    endMillis = state.selectedPeriodEnd
+                )
+            }
+            _uiState.update { current ->
+                val detail = current.rankingDetail
+                if (detail != null && detail.category == category && detail.row.id == row.id) {
+                    current.copy(rankingDetail = detail.copy(operations = ops, isLoading = false))
+                } else {
+                    current
+                }
+            }
+        }
+    }
+
+    fun closeRankingDetail() {
+        markUserActivity()
+        _uiState.update { it.copy(rankingDetail = null) }
     }
 
     fun generateAndExportPdf(activityContext: Context, printDirectly: Boolean) {

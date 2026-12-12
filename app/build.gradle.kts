@@ -20,8 +20,8 @@ android {
     applicationId = "com.aistudio.juwayote.mrkvtx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.1"
+    versionCode = 3
+    versionName = "1.2"
 
     val gsFile = file("google-services.json")
     val hasWebClientId = gsFile.exists() && gsFile.readText().contains(Regex("\"client_type\"\\s*:\\s*3"))

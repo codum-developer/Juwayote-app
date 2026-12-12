@@ -105,6 +105,20 @@ class JuwayoteRepository(
         )
     }
 
+    suspend fun getEntityExpensesForPeriod(
+        entityId: Long,
+        startMillis: Long,
+        endMillis: Long
+    ): List<ExpenseWithDetails> =
+        expenseDao.getDetailsForEntityInPeriod(entityId, startMillis, endMillis)
+
+    suspend fun getProductExpensesForPeriod(
+        productId: Long,
+        startMillis: Long,
+        endMillis: Long
+    ): List<ExpenseWithDetails> =
+        expenseDao.getDetailsForProductInPeriod(productId, startMillis, endMillis)
+
     suspend fun exportLocalBackupPayload(
         usdToCdfRate: Double,
         deviceId: String = "",

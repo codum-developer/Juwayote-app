@@ -86,6 +86,40 @@ interface ExpenseDao {
     @Query("SELECT * FROM expenses WHERE timestamp BETWEEN :startMillis AND :endMillis ORDER BY timestamp DESC")
     suspend fun getPeriodOnce(startMillis: Long, endMillis: Long): List<ExpenseEntity>
 
+    @Query(
+        """
+        SELECT e.id, e.amount, e.currency, e.entity_id AS entityId, p.name AS entityName,
+               e.product_id AS productId, pr.name AS productName, e.timestamp, e.note
+        FROM expenses e
+        INNER JOIN entities p ON e.entity_id = p.id
+        INNER JOIN products pr ON e.product_id = pr.id
+        WHERE e.entity_id = :entityId AND e.timestamp BETWEEN :startMillis AND :endMillis
+        ORDER BY e.timestamp DESC
+        """
+    )
+    suspend fun getDetailsForEntityInPeriod(
+        entityId: Long,
+        startMillis: Long,
+        endMillis: Long
+    ): List<ExpenseWithDetails>
+
+    @Query(
+        """
+        SELECT e.id, e.amount, e.currency, e.entity_id AS entityId, p.name AS entityName,
+               e.product_id AS productId, pr.name AS productName, e.timestamp, e.note
+        FROM expenses e
+        INNER JOIN entities p ON e.entity_id = p.id
+        INNER JOIN products pr ON e.product_id = pr.id
+        WHERE e.product_id = :productId AND e.timestamp BETWEEN :startMillis AND :endMillis
+        ORDER BY e.timestamp DESC
+        """
+    )
+    suspend fun getDetailsForProductInPeriod(
+        productId: Long,
+        startMillis: Long,
+        endMillis: Long
+    ): List<ExpenseWithDetails>
+
     @Query("SELECT COUNT(*) FROM expenses")
     suspend fun countAll(): Int
 

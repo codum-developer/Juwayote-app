@@ -1,10 +1,15 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +21,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
@@ -23,6 +29,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Print
 import androidx.compose.material3.Button
@@ -56,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.local.RankingRow
 import com.example.ui.JuwayoteUiState
+import com.example.ui.RankingCategory
 import com.example.ui.components.DailyComparisonChart
 import com.example.ui.theme.JuwayotePalette
 import java.text.NumberFormat
@@ -67,6 +75,39 @@ import java.util.Locale
 fun ReportsScreen(
     state: JuwayoteUiState,
     onSelectPeriod: (Long, Long, String) -> Unit,
+    onOpenRankingDetail: (RankingCategory, Int, RankingRow) -> Unit,
+    onCloseRankingDetail: () -> Unit,
+    onSharePdf: () -> Unit,
+    onPrintPdf: () -> Unit
+) {
+    AnimatedContent(
+        targetState = state.rankingDetail,
+        transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) },
+        label = "reportsDetailTransition"
+    ) { activeDetail ->
+        if (activeDetail != null) {
+            RankingDetailScreen(
+                detail = activeDetail,
+                onBack = onCloseRankingDetail
+            )
+        } else {
+            ReportsOverviewContent(
+                state = state,
+                onSelectPeriod = onSelectPeriod,
+                onOpenRankingDetail = onOpenRankingDetail,
+                onSharePdf = onSharePdf,
+                onPrintPdf = onPrintPdf
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReportsOverviewContent(
+    state: JuwayoteUiState,
+    onSelectPeriod: (Long, Long, String) -> Unit,
+    onOpenRankingDetail: (RankingCategory, Int, RankingRow) -> Unit,
     onSharePdf: () -> Unit,
     onPrintPdf: () -> Unit
 ) {
@@ -167,22 +208,28 @@ fun ReportsScreen(
                     )
                 }
 
-                // 2. Classement par personne / entité
+                // 2. Classement par personne / entité (cliquable pour voir le détail par motif)
                 RankingSectionCard(
                     title = "Classement par personne / entité",
-                    description = "Qui ou quel poste a cumulé le plus de dépenses sur la période choisie.",
+                    description = "Qui ou quel poste a cumulé le plus de dépenses sur la période choisie. Touche une ligne pour voir ses opérations.",
                     rows = report.entityRankings.sortedByDescending { it.consolidatedInCdf },
                     nf = nf,
-                    containerTag = "report_entity_ranking_card"
+                    containerTag = "report_entity_ranking_card",
+                    onItemClick = { rank, row ->
+                        onOpenRankingDetail(RankingCategory.ENTITY, rank, row)
+                    }
                 )
 
-                // 3. Classement par motif
+                // 3. Classement par motif (cliquable pour voir le détail par entité)
                 RankingSectionCard(
                     title = "Classement par motif",
-                    description = "Les motifs (\"pourquoi\") qui représentent le plus de sorties d'argent.",
+                    description = "Les motifs (\"pourquoi\") qui représentent le plus de sorties d'argent. Touche une ligne pour voir ses opérations.",
                     rows = report.productRankings.sortedByDescending { it.consolidatedInCdf },
                     nf = nf,
-                    containerTag = "report_product_ranking_card"
+                    containerTag = "report_product_ranking_card",
+                    onItemClick = { rank, row ->
+                        onOpenRankingDetail(RankingCategory.PRODUCT, rank, row)
+                    }
                 )
 
                 // Graphique comparatif journalier interactif avec Jour Record
@@ -286,7 +333,8 @@ private fun RankingSectionCard(
     description: String,
     rows: List<RankingRow>,
     nf: NumberFormat,
-    containerTag: String
+    containerTag: String,
+    onItemClick: (Int, RankingRow) -> Unit
 ) {
     val maxConsolidated = rows.maxOfOrNull { it.consolidatedInCdf }?.coerceAtLeast(1.0) ?: 1.0
 
@@ -346,12 +394,15 @@ private fun RankingSectionCard(
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     rows.forEachIndexed { index, row ->
+                        val rank = index + 1
                         val ratio = (row.consolidatedInCdf / maxConsolidated).toFloat().coerceIn(0.04f, 1f)
                         RankingSubCard(
-                            rank = index + 1,
+                            rank = rank,
                             row = row,
                             progressRatio = ratio,
-                            nf = nf
+                            nf = nf,
+                            testTag = "${containerTag}_item_${row.id}",
+                            onClick = { onItemClick(rank, row) }
                         )
                     }
                 }
@@ -365,7 +416,9 @@ private fun RankingSubCard(
     rank: Int,
     row: RankingRow,
     progressRatio: Float,
-    nf: NumberFormat
+    nf: NumberFormat,
+    testTag: String,
+    onClick: () -> Unit
 ) {
     val animatedProgress by animateFloatAsState(
         targetValue = progressRatio,
@@ -394,7 +447,9 @@ private fun RankingSubCard(
             .clip(RoundedCornerShape(14.dp))
             .background(JuwayotePalette.BgPageSolid.copy(alpha = 0.55f))
             .border(1.dp, JuwayotePalette.Border.copy(alpha = 0.16f), RoundedCornerShape(14.dp))
-            .padding(12.dp),
+            .clickable(onClick = onClick)
+            .padding(12.dp)
+            .testTag(testTag),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Row(
@@ -451,11 +506,22 @@ private fun RankingSubCard(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontSize = 12.sp
             )
-            if (row.totalCdf > 0.0 && row.totalUsd > 0.0) {
-                Text(
-                    text = "≈ ${nf.format(row.consolidatedInCdf)} FC",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontSize = 11.5.sp
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (row.totalCdf > 0.0 && row.totalUsd > 0.0) {
+                    Text(
+                        text = "≈ ${nf.format(row.consolidatedInCdf)} FC",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontSize = 11.5.sp
+                    )
+                }
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    contentDescription = "Voir le détail de ${row.name}",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(18.dp)
                 )
             }
         }

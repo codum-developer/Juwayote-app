@@ -157,7 +157,11 @@ class MainActivity : ComponentActivity() {
                 var pendingDeleteTarget by remember { mutableStateOf<PendingDeleteTarget?>(null) }
 
                 // Retour système propre vers l'écran principal Sorties depuis les onglets secondaires
-                BackHandler(enabled = state.currentTab != AppDestination.HOME && state.settings.isSetupComplete) {
+                BackHandler(
+                    enabled = state.currentTab != AppDestination.HOME &&
+                        state.settings.isSetupComplete &&
+                        state.rankingDetail == null
+                ) {
                     viewModel.selectTab(AppDestination.HOME)
                 }
 
@@ -222,6 +226,8 @@ class MainActivity : ComponentActivity() {
                                     AppDestination.REPORTS -> ReportsScreen(
                                         state = state,
                                         onSelectPeriod = viewModel::updatePeriod,
+                                        onOpenRankingDetail = viewModel::openRankingDetail,
+                                        onCloseRankingDetail = viewModel::closeRankingDetail,
                                         onSharePdf = { viewModel.generateAndExportPdf(this@MainActivity, printDirectly = false) },
                                         onPrintPdf = { viewModel.generateAndExportPdf(this@MainActivity, printDirectly = true) }
                                     )
